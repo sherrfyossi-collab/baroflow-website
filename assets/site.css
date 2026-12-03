@@ -34,12 +34,14 @@ a:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-r
 .navigation, .footer-content { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 64px; }
 .wordmark { display: inline-flex; align-items: center; gap: 8px; flex: none; color: var(--ink); text-decoration: none; font-weight: 650; }
 .wordmark img { border-radius: 8px; }
+.wordmark-mark { display: block; width: 36px; height: 36px; overflow: hidden; border-radius: 8px; }
+.wordmark-mark img { transform: scale(1.2); border-radius: 0; }
 .navigation nav, .footer-content nav { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; }
 .navigation nav a, .footer-content nav a { display: inline-flex; align-items: center; min-height: 44px; font-size: .875rem; font-weight: 600; text-decoration: none; }
 .navigation nav a:hover, .footer-content nav a:hover { text-decoration: underline; }
 .navigation nav .nav-download { padding-inline: 12px; border: 1px solid var(--line); border-radius: 8px; }
 
-.hero { position: relative; isolation: isolate; }
+.hero { border-bottom: 1px solid var(--line); }
 .hero-inner { display: grid; gap: 32px; align-items: center; padding-block: 48px; }
 .hero-copy { max-width: 520px; }
 .product-name { margin-bottom: 12px; font-size: clamp(1.125rem, 1.75vw, 1.4rem); font-weight: 650; color: var(--sage-dark); }
@@ -50,12 +52,10 @@ a:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-r
 .button:hover { background: var(--sage-dark); transform: translateY(-1px); }
 .text-link { text-decoration-thickness: 1px; }
 .availability { margin-top: 16px; color: var(--ink-700); font-size: .875rem; }
-.hero-visual { min-width: 0; animation: settle .4s ease-out both; }
-.shot-link { display: block; border-radius: 12px; transition: box-shadow .16s; cursor: zoom-in; }
+.hero-visual { min-width: 0; }
+.shot-link { display: block; border-radius: 6px; cursor: zoom-in; }
 .shot-link img { width: 100%; border: 1px solid var(--line); border-radius: inherit; background: var(--white); }
-.shot-link:hover { box-shadow: 0 6px 24px rgb(11 31 51 / .14); }
-.hero-visual .shot-link { box-shadow: 0 12px 32px rgb(11 31 51 / .12); }
-.hero-visual .shot-link:hover { box-shadow: 0 14px 38px rgb(11 31 51 / .22); }
+.shot-link:hover img { border-color: var(--sage); }
 figcaption { margin-top: 10px; color: var(--muted); font-size: .875rem; line-height: 1.4; }
 
 .workflow, .mobile-tour, .download-section { padding-block: var(--section); }
@@ -98,16 +98,6 @@ figcaption { margin-top: 10px; color: var(--muted); font-size: .875rem; line-hei
 .document p { margin-top: 16px; color: var(--ink-700); font-family: var(--serif); }
 .document a { color: var(--sage-dark); text-decoration: underline; }
 
-@keyframes settle {
-  from { opacity: 0; transform: translateY(12px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-@keyframes reveal {
-  from { opacity: .72; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-.feature.is-visible { animation: reveal .3s ease-out; }
-
 @media (max-width: 479px) {
   .navigation nav a[href="#workflow"], .document-page .navigation nav a:first-child { display: none; }
   .navigation nav { gap: 4px 8px; justify-content: flex-end; }
@@ -128,12 +118,9 @@ figcaption { margin-top: 10px; color: var(--muted); font-size: .875rem; line-hei
 }
 @media (min-width: 1024px) {
   :root { --gutter: 48px; --section: 80px; }
-  .hero-inner { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 38px; min-height: 540px; padding-block: 40px; }
-  .hero::before { content: ""; position: absolute; z-index: -1; inset: 0 0 0 42%; background: var(--paper-alt); }
+  .hero-inner { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 38px; padding-block: 52px; }
 }
 @media (min-width: 1440px) { :root { --gutter: 80px; } }
 @media (prefers-reduced-motion: reduce) {
-  .hero-visual, .feature.is-visible { animation: none; }
-  .shot-link { transition: none; }
   .button:hover { transform: none; }
 }
