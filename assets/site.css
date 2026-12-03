@@ -96,6 +96,7 @@ a:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-r
 .feature.is-visible { animation: reveal .3s ease-out; }
 
 @media (max-width: 479px) {
+  .navigation nav a[href="#workflow"], .document-page .navigation nav a:first-child { display: none; }
   .navigation nav { gap: 4px 8px; justify-content: flex-end; }
   .navigation nav a { padding-inline: 4px; }
   .navigation nav .nav-download { padding-inline: 8px; }
