@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Download and update the signed BaroFlow Mail public preview for Samsung Galaxy.">
@@ -10,6 +10,7 @@
   <link rel="canonical" href="https://mail.baroflow.com/galaxy/">
   <link rel="icon" href="../assets/mail-icon.png" type="image/png">
   <link rel="stylesheet" href="../assets/site.css?v=site-3">
+  <script defer src="../assets/galaxy-update.js"></script>
   <title>Download BaroFlow Mail for Galaxy</title>
 </head>
 <body>
@@ -28,12 +29,13 @@
       <h1 id="galaxy-title">BaroFlow Mail for Galaxy</h1>
       <div class="download-panel">
         <div>
-          <h2>Public preview</h2>
-          <p>Version 0.1.18 · Build 19</p>
+          <h2 id="galaxy-release-heading">Public preview</h2>
+          <p>Version 0.1.18 · Build <span id="galaxy-published-build">19</span></p>
+          <p id="galaxy-update-status" role="status" hidden></p>
         </div>
-        <a class="button" href="https://github.com/sherrfyossi-collab/baroflow-downloads/releases/download/galaxy-v0.1.18/BaroFlow-Mail-Galaxy-0.1.18.apk">Download signed APK</a>
+        <a id="galaxy-apk-download" class="button" href="https://github.com/sherrfyossi-collab/baroflow-downloads/releases/download/galaxy-v0.1.18/BaroFlow-Mail-Galaxy-0.1.18.apk">Download signed APK</a>
         <div class="download-details">
-          <p>Open the APK on your Galaxy and choose Install or Update. The sample inbox opens before you connect a Microsoft account.</p>
+          <p id="galaxy-install-instructions">Open the APK on your Galaxy and choose Install or Update. The sample inbox opens before you connect a Microsoft account.</p>
           <a href="https://github.com/sherrfyossi-collab/baroflow-downloads/releases/tag/galaxy-v0.1.18">Release notes and checksum</a>
         </div>
       </div>
