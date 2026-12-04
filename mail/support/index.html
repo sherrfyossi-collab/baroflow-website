@@ -5,7 +5,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Installation, Microsoft mailbox setup, and device sync help for BaroFlow Mail.">
+  <meta name="description" content="Release availability, mailbox setup, and device sync help for BaroFlow Mail.">
   <title>BaroFlow Mail support · BaroFlow</title>
   <link rel="canonical" href="https://mail.baroflow.com/mail/support/">
   <link rel="icon" href="../../assets/mail-icon.png" type="image/png">
@@ -25,14 +25,17 @@
     <p>Contact <a href="mailto:support@baroflow.com">support@baroflow.com</a> for help with BaroFlow Mail. Include your app version, device model, operating system, and what you were trying to do. Please leave passwords, account tokens, pairing files, and private email out of your support request.</p>
     <h2 id="security">Report a security issue</h2>
     <p>Email <a href="mailto:support@baroflow.com?subject=BaroFlow%20Mail%20security%20report">support@baroflow.com</a> with the affected app or page, the app version, and steps to reproduce the issue. Use sample data and redacted screenshots or logs. Keep passwords, access tokens, pairing files, and mailbox contents out of the report.</p>
-<h2>iPhone setup</h2>
-<p>In the legacy private test build, open Settings → Microsoft account to connect your mailbox. Use the Microsoft Entra configuration provided by your administrator. For the iOS/macOS registration, the bundle ID is <code>com.baroflow.mail.ios</code> and the redirect URI is <code>msauth.com.baroflow.mail.ios://auth</code>. If Microsoft says the redirect URI is mismatched or admin approval is required, have your Microsoft administrator verify the app registration.</p>
-<h2>Sync with your Mac</h2>
-<p>Mail and calendar come from the Microsoft account you connect. To sync supported BaroFlow organization records, use the same compatible mailbox on both devices and pair to a reachable BaroFlow relay under Settings → Automatic sync. Let the app open or return to the foreground to sync. iOS controls the timing of background refresh.</p>
-<h2>Release availability and privacy</h2>
-<p><a href="../../#download">BaroFlow Mail for Mac release status</a></p>
-<p><a href="../../galaxy/">BaroFlow Mail for Galaxy release status</a></p>
-<p><a href="../privacy/">iPhone privacy policy</a></p>
+    <h2>Connect a mailbox</h2>
+    <p>Public builds with built-in sign-in are in preparation. In those builds, choose Outlook for Microsoft mail and calendar or Gmail for Google mail and calendar. Sign in with the provider and review the requested permissions. Your work or school administrator may need to approve access.</p>
+    <p>If your private iPhone preview asks for Microsoft Entra settings, open Settings → Microsoft account and use the configuration supplied by your administrator. For the iOS/macOS registration, the bundle ID is <code>com.baroflow.mail.ios</code> and the redirect URI is <code>msauth.com.baroflow.mail.ios://auth</code>. If you see a redirect mismatch or an admin approval prompt, ask your Microsoft administrator to check the registration.</p>
+    <h2>Mail, calendar, and device sync</h2>
+    <p>Gmail and Google Calendar come from your connected Google account. Outlook mail and calendar come from your connected Microsoft account. BaroFlow’s optional relay syncs supported organization records such as notes, flags, and projects.</p>
+    <p>To sync those records between a Mac and iPhone, use the same compatible mailbox on both devices. Pair to a reachable BaroFlow relay under Settings → Automatic sync. Bring the app to the foreground to sync. iOS controls when background refresh runs.</p>
+    <h2>Release availability and privacy</h2>
+    <p>Public releases for Mac, Samsung Galaxy, and iPhone are in preparation. The planned public release requires an active subscription to open a connected inbox or use the sample workspace. You can see sample screenshots in the <a href="../../#workflow">product tour</a>.</p>
+    <p><a href="../../#download">BaroFlow Mail for Mac release status</a></p>
+    <p><a href="../../galaxy/">BaroFlow Mail for Galaxy release status</a></p>
+    <p><a href="../privacy/">BaroFlow Mail privacy policy</a></p>
   </main>
   <footer class="site-footer"><div class="shell footer-content"><p>BaroFlow Mail</p><nav aria-label="Footer"><a href="../support/">Support</a><a href="../privacy/">Privacy</a></nav></div></footer>
 </body>
