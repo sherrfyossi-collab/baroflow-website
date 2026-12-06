@@ -1,0 +1,309 @@
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+const { test } = require('node:test');
+const { runInNewContext } = require('node:vm');
+const { stage: stageSite } = require('../release/stage-downloads.cjs');
+const { verifyCandidateDownloads, verifyPublicDownloads } = require('../release/verify-public-downloads.cjs');
+
+const site = resolve(__dirname, '..');
+const stage = join(site, 'release/stage-downloads.cjs');
+const googleAudienceReceipt = 'Verified the packaged Google OAuth audience in Supabase Auth with nonce checking enabled.';
+const microsoftPublisherReceipt = 'Verified the approved Microsoft publisher in the application export.';
+
+function workspace(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'baroflow-stage-test-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+function run(output, manifest) {
+  return spawnSync(process.execPath, [stage, output, ...(manifest ? [manifest] : [])], { encoding: 'utf8' });
+}
+
+function fixture(directory, platform) {
+  const mac = platform === 'mac';
+  const version = mac ? '9.15.122' : '9.1.46';
+  const build = 47;
+  const file = mac ? `BaroFlow-Mail-${version}-macOS-arm64.zip` : `BaroFlow-Mail-Galaxy-${version}-b${build}.apk`;
+  const tag = `${mac ? 'mail' : 'galaxy'}-v${version}`;
+  const verificationLog = `${platform}.log`;
+  const bytes = `Unpublished test bytes for ${platform}`;
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  writeFileSync(join(directory, file), bytes);
+  const lines = mac ? [
+    'Verified the bundled production registration against hosted enrollment and billing endpoints.',
+    `Verified exact Mac delivery ZIP ${version} · SHA-256: ${sha256}`,
+  ] : [
+    'Verified hosted Galaxy enrollment challenges and billing authentication from the signed APK.',
+    `Verified com.baroflow.mail.android ${version} (build ${build}) with the production signer.`,
+    `SHA-256 ${sha256}`,
+  ];
+  writeFileSync(join(directory, verificationLog), [...lines, googleAudienceReceipt, microsoftPublisherReceipt].join('\n'));
+  return { version, ...(mac ? {} : { build }), file, sha256, verificationLog,
+    url: `https://github.com/sherrfyossi-collab/baroflow-downloads/releases/download/${tag}/${file}` };
+}
+
+function assertPreserved(target, names) {
+  for (const name of names) {
+    assert.deepEqual(readFileSync(join(target, name)), readFileSync(join(site, name)), name);
+  }
+}
+
+const privacyAndSupport = ['mail/privacy/index.html', 'mail/support/index.html'];
+
+test('the default stage preserves both holds, privacy and support byte for byte', t => {
+  const output = join(workspace(t), 'hold');
+  const result = run(output);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Mac: hold\. Galaxy: hold\./);
+  assertPreserved(output, ['index.html', 'galaxy/index.html', ...privacyAndSupport]);
+  assert.equal(existsSync(join(output, 'assets/galaxy-update.js')), false);
+  assert.equal(existsSync(join(output, 'release')), false);
+  assert.notEqual(run(output).status, 0, 'an existing stage must never be overwritten');
+});
+
+test('the exact workflow candidate drives the URL, version and checksum on each staged page', t => {
+  const directory = workspace(t);
+  const output = join(directory, 'candidate');
+  const manifest = join(directory, 'verified.json');
+  const mac = fixture(directory, 'mac');
+  const galaxy = fixture(directory, 'galaxy');
+  writeFileSync(manifest, JSON.stringify({ mac, galaxy }));
+  const result = run(output, manifest);
+  assert.equal(result.status, 0, result.stderr);
+  assertPreserved(output, ['mail/privacy/index.html']);
+  for (const path of ['index.html', 'mail/support/index.html']) {
+    const html = readFileSync(join(output, path), 'utf8');
+    assert.match(html, /The public iPhone release is in preparation\./);
+    assert.doesNotMatch(html, /Public releases for Mac, Samsung Galaxy, and iPhone are in preparation/);
+  }
+  assert.match(readFileSync(join(output, 'mail/support/index.html'), 'utf8'), /The public builds require an active subscription/);
+  for (const [path, candidate] of [['index.html', mac], ['galaxy/index.html', galaxy]]) {
+    const html = readFileSync(join(output, path), 'utf8');
+    assert.ok(html.includes(`href="${candidate.url}"`));
+    assert.ok(html.includes(candidate.version));
+    assert.ok(html.replaceAll('<wbr>', '').includes(candidate.sha256));
+    assert.equal(existsSync(join(output, candidate.file)), false);
+    assert.equal(existsSync(join(output, candidate.verificationLog)), false);
+  }
+  const galaxyHtml = readFileSync(join(output, 'galaxy/index.html'), 'utf8');
+  assert.match(galaxyHtml, /id="galaxy-published-build">47<\/span>/);
+  assert.match(galaxyHtml, /id="galaxy-download-button" hidden/);
+  assert.match(galaxyHtml, /id="galaxy-download-details" hidden/);
+  assert.equal(existsSync(join(output, 'verified.json')), false);
+
+  writeFileSync(manifest, JSON.stringify({ mac }));
+  const macOnly = join(directory, 'mac-only');
+  assert.equal(run(macOnly, manifest).status, 0);
+  assertPreserved(macOnly, ['galaxy/index.html', 'mail/privacy/index.html']);
+  assert.match(readFileSync(join(macOnly, 'index.html'), 'utf8'), /No public Galaxy download is available/);
+  assert.match(readFileSync(join(macOnly, 'mail/support/index.html'), 'utf8'),
+    /Public releases for Samsung Galaxy and iPhone are in preparation/);
+
+  writeFileSync(manifest, JSON.stringify({ galaxy }));
+  const galaxyOnly = join(directory, 'galaxy-only');
+  assert.equal(run(galaxyOnly, manifest).status, 0);
+  assert.match(readFileSync(join(galaxyOnly, 'index.html'), 'utf8'), /No public Mac download is available/);
+  assert.match(readFileSync(join(galaxyOnly, 'mail/support/index.html'), 'utf8'),
+    /Public releases for Mac and iPhone are in preparation/);
+});
+
+test('stale, modified and unverified builds cannot produce a site stage', t => {
+  const directory = workspace(t);
+  const output = join(directory, 'rejected');
+  const manifest = join(directory, 'verified.json');
+  const mac = fixture(directory, 'mac');
+  const galaxy = fixture(directory, 'galaxy');
+  const testingLog = 'private-testing.log';
+  writeFileSync(join(directory, testingLog),
+    `Verified com.baroflow.mail.android ${galaxy.version} (build 47) with the production signer.\nSHA-256 ${galaxy.sha256}`);
+  const cases = [
+    [{ mac: { ...mac, version: '0.15.121' }, galaxy }, /mac release version must be at least 0\.15\.122/],
+    [{ galaxy: { ...galaxy, version: '0.1.45', build: 46 } }, /galaxy release version must be at least 0\.1\.46/],
+    [{ galaxy: { ...galaxy, build: 46 } }, /build code of at least 47/],
+    [{ galaxy: { ...galaxy, url: galaxy.url.replace('github.com/', 'github.com.evil.test/') } }, /exact production release tag and file/],
+    [{ galaxy: { ...galaxy, url: `${galaxy.url}?download=true` } }, /exact production release tag and file/],
+    [{ galaxy: { ...galaxy, url: galaxy.url.replace('-b47.apk', '-b46.apk') } }, /exact production release tag and file/],
+    [{ galaxy: { ...galaxy, file: 'unverified.apk' } }, /exact named distribution file/],
+    [{ galaxy: { ...galaxy, sha256: '0'.repeat(64) } }, /failed SHA-256 verification/],
+    [{ galaxy: { ...galaxy, verificationLog: testingLog } }, /successful production verifier log/],
+    [{ galaxy: { ...galaxy, verificationLog: mac.verificationLog } }, /successful production verifier log/],
+  ];
+  for (const [input, error] of cases) {
+    writeFileSync(manifest, JSON.stringify(input));
+    const result = run(output, manifest);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.equal(existsSync(output), false, 'a failed candidate must leave the output absent');
+  }
+});
+
+test('both website downloads require the Google Auth audience and Microsoft publisher receipts', t => {
+  const directory = workspace(t);
+  const output = join(directory, 'rejected');
+  const manifest = join(directory, 'verified.json');
+  for (const platform of ['mac', 'galaxy']) {
+    const release = fixture(directory, platform);
+    const log = join(directory, release.verificationLog);
+    const lines = readFileSync(log, 'utf8').split('\n');
+    for (const missing of [googleAudienceReceipt, microsoftPublisherReceipt]) {
+      writeFileSync(log, lines.filter(line => line !== missing).join('\n'));
+      writeFileSync(manifest, JSON.stringify({ [platform]: release }));
+      const result = run(output, manifest);
+      assert.equal(result.status, 1, platform + ' accepted a stale production receipt');
+      assert.match(result.stderr, /successful production verifier log/);
+      assert.equal(existsSync(output), false);
+    }
+  }
+});
+
+test('publishable staging checks the exact anonymous download before creating the site', async t => {
+  const directory = workspace(t);
+  const manifest = join(directory, 'release.json');
+  const galaxy = fixture(directory, 'galaxy');
+  writeFileSync(manifest, JSON.stringify({ galaxy }));
+  const target = join(directory, 'export');
+  await assert.rejects(stageSite(target, manifest, candidates =>
+    verifyCandidateDownloads(candidates, () => new Response(null, { status: 404 }))), /HTTP 404/);
+  assert.equal(existsSync(target), false);
+  await stageSite(target, manifest, candidates => verifyCandidateDownloads(candidates, (url, request) => {
+    assert.equal(request.credentials, 'omit');
+    assert.equal(url, galaxy.url);
+    writeFileSync(manifest, '{}');
+    return new Response(readFileSync(join(directory, galaxy.file)));
+  }));
+  const html = readFileSync(join(target, 'galaxy/index.html'), 'utf8');
+  assert.ok(html.includes(galaxy.url));
+  assert.ok(html.replaceAll('<wbr>', '').includes(galaxy.sha256));
+});
+
+const githubAsset = 'https://release-assets.githubusercontent.com/github-production-release-asset/12345/00000000-0000-0000-0000-000000000000?fixture=private';
+
+test('anonymous public readback streams both canonical assets and follows one GitHub asset redirect', async t => {
+  const directory = workspace(t);
+  const manifest = join(directory, 'release.json');
+  const mac = fixture(directory, 'mac');
+  const galaxy = fixture(directory, 'galaxy');
+  writeFileSync(manifest, JSON.stringify({ mac, galaxy }));
+  const macBytes = readFileSync(join(directory, mac.file));
+  const galaxyBytes = readFileSync(join(directory, galaxy.file));
+  const requests = [];
+  const receipts = await verifyPublicDownloads(manifest, async (url, options) => {
+    requests.push([url, options.signal]);
+    assert.equal(options.method, 'GET');
+    assert.equal(options.redirect, 'manual');
+    assert.equal(options.credentials, 'omit');
+    assert.deepEqual(options.headers, { Accept: 'application/octet-stream', 'Accept-Encoding': 'identity' });
+    assert.ok(options.signal instanceof AbortSignal);
+    if (url === mac.url) return new Response(null, { status: 302, headers: { Location: githubAsset } });
+    if (url === galaxy.url) return new Response(galaxyBytes, { headers: { 'Content-Length': galaxyBytes.length } });
+    assert.equal(url, githubAsset);
+    return new Response(new ReadableStream({
+      start(stream) {
+        stream.enqueue(macBytes.subarray(0, 10));
+        stream.enqueue(macBytes.subarray(10));
+        stream.close();
+      },
+    }));
+  });
+  assert.deepEqual(requests.map(([url]) => url), [mac.url, githubAsset, galaxy.url]);
+  assert.equal(requests[0][1], requests[1][1], 'the redirect shares the entire download deadline');
+  assert.deepEqual(receipts, [
+    { platform: 'mac', url: mac.url, size: macBytes.length, sha256: mac.sha256 },
+    { platform: 'galaxy', url: galaxy.url, size: galaxyBytes.length, sha256: galaxy.sha256 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(receipts), /fixture=private/);
+});
+
+test('public readback rejects invalid input before contacting GitHub', async t => {
+  const directory = workspace(t);
+  const manifest = join(directory, 'release.json');
+  const galaxy = fixture(directory, 'galaxy');
+  for (const [input, error] of [
+    [{}, /Supply at least one verified release/],
+    [{ galaxy: { ...galaxy, url: `${galaxy.url}?extra=1` } }, /exact production release tag and file/],
+    [{ galaxy: { ...galaxy, sha256: '0'.repeat(64) } }, /failed SHA-256 verification/],
+  ]) {
+    writeFileSync(manifest, JSON.stringify(input));
+    await assert.rejects(verifyPublicDownloads(manifest, () => assert.fail('unexpected network request')), error);
+  }
+});
+
+test('public readback rejects unpinned redirects, unavailable assets and changed bytes', async t => {
+  const directory = workspace(t);
+  const manifest = join(directory, 'release.json');
+  const galaxy = fixture(directory, 'galaxy');
+  writeFileSync(manifest, JSON.stringify({ galaxy }));
+  const bytes = readFileSync(join(directory, galaxy.file));
+  const changed = Buffer.from(bytes);
+  changed[0] ^= 1;
+  for (const location of [undefined, '/login', githubAsset.replace('https:', 'http:'),
+    githubAsset.replace('release-assets.', 'sub.release-assets.'), `${githubAsset}#fragment`,
+    githubAsset.replace('https://', 'https://account@'), githubAsset.replace('/github-production-release-asset/', '/elsewhere/')]) {
+    let requests = 0;
+    await assert.rejects(verifyPublicDownloads(manifest, async url => {
+      requests++;
+      assert.equal(url, galaxy.url);
+      return new Response(null, { status: 302, headers: location ? { Location: location } : {} });
+    }), /redirected outside the approved GitHub release asset endpoint/);
+    assert.equal(requests, 1, location);
+  }
+  for (const [response, error] of [
+    [new Response(null, { status: 404 }), /HTTP 404/],
+    [new Response(bytes, { status: 206 }), /HTTP 206/],
+    [new Response(bytes, { headers: { 'Content-Range': 'bytes 0-1/2' } }), /complete asset/],
+    [new Response(bytes, { headers: { 'Content-Length': bytes.length + 1 } }), /unexpected length/],
+    [new Response(bytes, { headers: { 'Content-Encoding': 'gzip' } }), /content encoding/],
+    [new Response(bytes.subarray(1)), /size does not match/],
+    [new Response(Buffer.concat([bytes, bytes])), /size does not match/],
+    [new Response(changed), /SHA-256 does not match/],
+  ]) {
+    await assert.rejects(verifyPublicDownloads(manifest, async url => {
+      assert.equal(url, galaxy.url);
+      return response;
+    }), error);
+  }
+  await assert.rejects(verifyPublicDownloads(manifest, async url => {
+    if (url === galaxy.url) return new Response(null, { status: 302, headers: { Location: githubAsset } });
+    assert.equal(url, githubAsset);
+    return new Response(null, { status: 302, headers: { Location: githubAsset } });
+  }), /complete asset \(HTTP 302\)/);
+  await assert.rejects(verifyPublicDownloads(manifest, async url => {
+    if (url === galaxy.url) return new Response(null, { status: 302, headers: { Location: githubAsset } });
+    throw new Error(`Could not load ${url}`);
+  }), error => /HTTPS request bounds/.test(error.message) && !error.message.includes('fixture=private'));
+});
+
+test('Galaxy only reveals its download on the release page or for a verified older installed build', () => {
+  const script = readFileSync(join(site, 'release/galaxy-update.js'), 'utf8');
+  function render(search) {
+    const element = () => ({ hidden: true, removed: false, textContent: '', remove() { this.removed = true; } });
+    const button = element(), details = element(), status = element(), heading = element();
+    const nodes = {
+      '#galaxy-download-button': button, '#galaxy-download-details': details,
+      '#galaxy-release-heading': heading, '#galaxy-published-build': { textContent: '47' },
+      '#galaxy-update-status': status,
+    };
+    runInNewContext(script, { URLSearchParams, window: { location: { search } },
+      document: { querySelector: id => nodes[id] } });
+    return { button, details, status };
+  }
+  for (const query of ['', '?build=36', '?build=46']) {
+    const { button, details, status } = render(query);
+    assert.equal(button.hidden, false);
+    assert.equal(details.hidden, false);
+    assert.equal(status.hidden, !query);
+    if (query) assert.match(status.textContent, /A public update is available/);
+  }
+  for (const query of ['?build=47', '?build=48', '?build=', '?build=0', '?build=-1', '?build=37.1',
+    '?build=9999999999999999', '?build=37&build=38']) {
+    const { button, details, status } = render(query);
+    assert.equal(button.removed, true, query);
+    assert.equal(details.removed, true, query);
+    assert.equal(status.hidden, false, query);
+  }
+});
