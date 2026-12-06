@@ -2,10 +2,39 @@ const { createHash } = require('node:crypto');
 const { readReleaseCandidates } = require('./stage-downloads.cjs');
 
 const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+const releaseTags = 'https://api.github.com/repos/sherrfyossi-collab/baroflow-downloads/releases/tags/';
 const assetOrigin = 'https://release-assets.githubusercontent.com';
 const assetPath = /^\/github-production-release-asset\/\d+\/[a-f0-9-]+$/;
 const maxAssetBytes = 2 * 1024 ** 3;
 const downloadTimeoutMs = 3 * 60 * 1000;
+
+async function verifyPublishedTag(platform, tag, request) {
+  const url = releaseTags + encodeURIComponent(tag);
+  let response;
+  try {
+    response = await request(url, {
+      method: 'GET',
+      headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2026-03-10' },
+      credentials: 'omit',
+      redirect: 'manual',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new Error(`${platform} GitHub release metadata could not be retrieved.`);
+  }
+  if (response.status !== 200 || response.redirected || (response.url && response.url !== url)) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error(`${platform} GitHub release metadata could not be verified (HTTP ${response.status}).`);
+  }
+  let metadata;
+  try { metadata = await response.json(); } catch {
+    throw new Error(`${platform} returned invalid GitHub release metadata.`);
+  }
+  if (metadata?.tag_name !== tag || metadata.draft !== false || metadata.immutable !== true) {
+    throw new Error(`${platform} GitHub release ${tag} must be published and immutable.`);
+  }
+}
 
 async function verifyDownload(platform, candidate, request) {
   const { size, url, sha256 } = candidate;
@@ -73,7 +102,10 @@ async function verifyDownload(platform, candidate, request) {
 async function verifyCandidateDownloads(releases, request = fetch) {
   const entries = Object.entries(releases);
   if (!entries.length) throw new Error('Supply at least one verified release for public readback.');
-  for (const [platform, candidate] of entries) await verifyDownload(platform, candidate, request);
+  for (const [platform, candidate] of entries) {
+    await verifyPublishedTag(platform, candidate.tag, request);
+    await verifyDownload(platform, candidate, request);
+  }
   return entries.map(([platform, { url, size, sha256 }]) => ({ platform, url, size, sha256 }));
 }
 

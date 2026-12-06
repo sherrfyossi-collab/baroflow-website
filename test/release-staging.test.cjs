@@ -50,6 +50,30 @@ function fixture(directory, platform) {
     url: `https://github.com/sherrfyossi-collab/baroflow-downloads/releases/download/${tag}/${file}` };
 }
 
+function tagMetadata(candidate) {
+  const tag = new URL(candidate.url).pathname.split('/').at(-2);
+  return {
+    url: `https://api.github.com/repos/sherrfyossi-collab/baroflow-downloads/releases/tags/${tag}`,
+    body: { tag_name: tag, draft: false, immutable: true },
+  };
+}
+
+function withPublishedTags(candidates, readAsset) {
+  const tags = new Map(candidates.map(candidate => {
+    const { url, body } = tagMetadata(candidate);
+    return [url, body];
+  }));
+  return (url, options) => {
+    if (!tags.has(url)) return readAsset(url, options);
+    assert.equal(options.method, 'GET');
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'manual');
+    assert.equal(options.headers.Accept, 'application/vnd.github+json');
+    assert.ok(options.signal instanceof AbortSignal);
+    return Response.json(tags.get(url));
+  };
+}
+
 function assertPreserved(target, names) {
   for (const name of names) {
     assert.deepEqual(readFileSync(join(target, name)), readFileSync(join(site, name)), name);
@@ -86,8 +110,11 @@ test('manifest staging requires anonymous readback even without an explicit flag
   assert.equal(run(hold, undefined, fetchHook).status, 0);
   assertPreserved(hold, ['index.html', 'galaxy/index.html', ...privacyAndSupport]);
 
+  const metadata = tagMetadata(galaxy);
   writeFileSync(fetchHook, `global.fetch = async (url, options) => {
-    if (url !== ${JSON.stringify(galaxy.url)} || options.credentials !== 'omit') throw Error('Unexpected request');
+    if (options.credentials !== 'omit') throw Error('Unexpected credentials');
+    if (url === ${JSON.stringify(metadata.url)}) return Response.json(${JSON.stringify(metadata.body)});
+    if (url !== ${JSON.stringify(galaxy.url)}) throw Error('Unexpected URL');
     return new Response(require('node:fs').readFileSync(${JSON.stringify(join(directory, galaxy.file))}));
   };`);
   const verified = join(directory, 'verified');
@@ -102,11 +129,11 @@ test('the exact workflow candidate drives the URL, version and checksum on each 
   const manifest = join(directory, 'verified.json');
   const mac = fixture(directory, 'mac');
   const galaxy = fixture(directory, 'galaxy');
-  const checkPublic = releases => verifyCandidateDownloads(releases, async url => {
+  const checkPublic = releases => verifyCandidateDownloads(releases, withPublishedTags([mac, galaxy], async url => {
     const candidate = [mac, galaxy].find(release => release.url === url);
     assert.ok(candidate);
     return new Response(readFileSync(join(directory, candidate.file)));
-  });
+  }));
   writeFileSync(manifest, JSON.stringify({ mac, galaxy }));
   await stageSite(output, manifest, checkPublic);
   assertPreserved(output, ['mail/privacy/index.html']);
@@ -195,6 +222,33 @@ test('both website downloads require provider and redistribution verification re
   }
 });
 
+test('a production asset requires an immutable published GitHub tag before downloading', async t => {
+  const directory = workspace(t);
+  const manifest = join(directory, 'release.json');
+  const galaxy = fixture(directory, 'galaxy');
+  writeFileSync(manifest, JSON.stringify({ galaxy }));
+  const { url: metadataUrl, body: published } = tagMetadata(galaxy);
+  for (const [metadata, pattern] of [
+    [Response.json({ ...published, immutable: false }), /published and immutable/],
+    [Response.json({ ...published, immutable: undefined }), /published and immutable/],
+    [Response.json({ ...published, draft: true }), /published and immutable/],
+    [Response.json({ ...published, tag_name: 'other-tag' }), /published and immutable/],
+    [new Response('invalid metadata'), /invalid GitHub release metadata/],
+    [new Response(null, { status: 404 }), /GitHub release metadata.*HTTP 404/],
+    [new Response(null, { status: 302, headers: { Location: galaxy.url } }), /GitHub release metadata.*HTTP 302/],
+  ]) {
+    const requests = [];
+    await assert.rejects(verifyPublicDownloads(manifest, (url, options) => {
+      requests.push(url);
+      if (url !== metadataUrl) return new Response(readFileSync(join(directory, galaxy.file)));
+      assert.equal(options.credentials, 'omit');
+      assert.equal(options.redirect, 'manual');
+      return metadata;
+    }), pattern);
+    assert.deepEqual(requests, [metadataUrl]);
+  }
+});
+
 test('publishable staging checks the exact anonymous download before creating the site', async t => {
   const directory = workspace(t);
   const manifest = join(directory, 'release.json');
@@ -202,14 +256,14 @@ test('publishable staging checks the exact anonymous download before creating th
   writeFileSync(manifest, JSON.stringify({ galaxy }));
   const target = join(directory, 'export');
   await assert.rejects(stageSite(target, manifest, candidates =>
-    verifyCandidateDownloads(candidates, () => new Response(null, { status: 404 }))), /HTTP 404/);
+    verifyCandidateDownloads(candidates, withPublishedTags([galaxy], () => new Response(null, { status: 404 })))), /HTTP 404/);
   assert.equal(existsSync(target), false);
-  await stageSite(target, manifest, candidates => verifyCandidateDownloads(candidates, (url, request) => {
+  await stageSite(target, manifest, candidates => verifyCandidateDownloads(candidates, withPublishedTags([galaxy], (url, request) => {
     assert.equal(request.credentials, 'omit');
     assert.equal(url, galaxy.url);
     writeFileSync(manifest, '{}');
     return new Response(readFileSync(join(directory, galaxy.file)));
-  }));
+  })));
   const html = readFileSync(join(target, 'galaxy/index.html'), 'utf8');
   assert.ok(html.includes(galaxy.url));
   assert.ok(html.replaceAll('<wbr>', '').includes(galaxy.sha256));
@@ -226,8 +280,7 @@ test('anonymous public readback streams both canonical assets and follows one Gi
   const macBytes = readFileSync(join(directory, mac.file));
   const galaxyBytes = readFileSync(join(directory, galaxy.file));
   const requests = [];
-  const receipts = await verifyPublicDownloads(manifest, async (url, options) => {
-    requests.push([url, options.signal]);
+  const request = withPublishedTags([mac, galaxy], async (url, options) => {
     assert.equal(options.method, 'GET');
     assert.equal(options.redirect, 'manual');
     assert.equal(options.credentials, 'omit');
@@ -244,8 +297,12 @@ test('anonymous public readback streams both canonical assets and follows one Gi
       },
     }));
   });
-  assert.deepEqual(requests.map(([url]) => url), [mac.url, githubAsset, galaxy.url]);
-  assert.equal(requests[0][1], requests[1][1], 'the redirect shares the entire download deadline');
+  const receipts = await verifyPublicDownloads(manifest, (url, options) => {
+    requests.push([url, options.signal]);
+    return request(url, options);
+  });
+  assert.deepEqual(requests.map(([url]) => url), [tagMetadata(mac).url, mac.url, githubAsset, tagMetadata(galaxy).url, galaxy.url]);
+  assert.equal(requests[1][1], requests[2][1], 'the redirect shares the entire download deadline');
   assert.deepEqual(receipts, [
     { platform: 'mac', url: mac.url, size: macBytes.length, sha256: mac.sha256 },
     { platform: 'galaxy', url: galaxy.url, size: galaxyBytes.length, sha256: galaxy.sha256 },
@@ -279,11 +336,11 @@ test('public readback rejects unpinned redirects, unavailable assets and changed
     githubAsset.replace('release-assets.', 'sub.release-assets.'), `${githubAsset}#fragment`,
     githubAsset.replace('https://', 'https://account@'), githubAsset.replace('/github-production-release-asset/', '/elsewhere/')]) {
     let requests = 0;
-    await assert.rejects(verifyPublicDownloads(manifest, async url => {
+    await assert.rejects(verifyPublicDownloads(manifest, withPublishedTags([galaxy], async url => {
       requests++;
       assert.equal(url, galaxy.url);
       return new Response(null, { status: 302, headers: location ? { Location: location } : {} });
-    }), /redirected outside the approved GitHub release asset endpoint/);
+    })), /redirected outside the approved GitHub release asset endpoint/);
     assert.equal(requests, 1, location);
   }
   for (const [response, error] of [
@@ -296,20 +353,20 @@ test('public readback rejects unpinned redirects, unavailable assets and changed
     [new Response(Buffer.concat([bytes, bytes])), /size does not match/],
     [new Response(changed), /SHA-256 does not match/],
   ]) {
-    await assert.rejects(verifyPublicDownloads(manifest, async url => {
+    await assert.rejects(verifyPublicDownloads(manifest, withPublishedTags([galaxy], async url => {
       assert.equal(url, galaxy.url);
       return response;
-    }), error);
+    })), error);
   }
-  await assert.rejects(verifyPublicDownloads(manifest, async url => {
+  await assert.rejects(verifyPublicDownloads(manifest, withPublishedTags([galaxy], async url => {
     if (url === galaxy.url) return new Response(null, { status: 302, headers: { Location: githubAsset } });
     assert.equal(url, githubAsset);
     return new Response(null, { status: 302, headers: { Location: githubAsset } });
-  }), /complete asset \(HTTP 302\)/);
-  await assert.rejects(verifyPublicDownloads(manifest, async url => {
+  })), /complete asset \(HTTP 302\)/);
+  await assert.rejects(verifyPublicDownloads(manifest, withPublishedTags([galaxy], async url => {
     if (url === galaxy.url) return new Response(null, { status: 302, headers: { Location: githubAsset } });
     throw new Error(`Could not load ${url}`);
-  }), error => /HTTPS request bounds/.test(error.message) && !error.message.includes('fixture=private'));
+  })), error => /HTTPS request bounds/.test(error.message) && !error.message.includes('fixture=private'));
 });
 
 test('Galaxy only reveals its download on the release page or for a verified older installed build', () => {

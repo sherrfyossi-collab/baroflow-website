@@ -68,7 +68,7 @@ async function verifyCandidate(platform, candidate, manifestPath) {
   if (!required.every(line => lines.includes(line))) {
     throw new Error(`${platform} needs a successful production verifier log for this exact file.`);
   }
-  return { version, build, url, sha256, size: stat.size, notes: `${repository}/releases/tag/${tag}` };
+  return { version, build, tag, url, sha256, size: stat.size, notes: `${repository}/releases/tag/${tag}` };
 }
 
 function replaceOnce(html, current, replacement) {
