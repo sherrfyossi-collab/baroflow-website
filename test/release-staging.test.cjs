@@ -13,6 +13,7 @@ const site = resolve(__dirname, '..');
 const stage = join(site, 'release/stage-downloads.cjs');
 const googleAudienceReceipt = 'Verified the packaged Google OAuth audience in Supabase Auth with nonce checking enabled.';
 const microsoftPublisherReceipt = 'Verified the approved Microsoft publisher in the application export.';
+const redistributionReceipt = 'Verified the bundled upstream redistribution notices.';
 
 function workspace(t) {
   const directory = mkdtempSync(join(tmpdir(), 'baroflow-stage-test-'));
@@ -42,7 +43,8 @@ function fixture(directory, platform) {
     `Verified com.baroflow.mail.android ${version} (build ${build}) with the production signer.`,
     `SHA-256 ${sha256}`,
   ];
-  writeFileSync(join(directory, verificationLog), [...lines, googleAudienceReceipt, microsoftPublisherReceipt].join('\n'));
+  writeFileSync(join(directory, verificationLog),
+    [...lines, googleAudienceReceipt, microsoftPublisherReceipt, redistributionReceipt].join('\n'));
   return { version, ...(mac ? {} : { build }), file, sha256, verificationLog,
     url: `https://github.com/sherrfyossi-collab/baroflow-downloads/releases/download/${tag}/${file}` };
 }
@@ -142,7 +144,7 @@ test('stale, modified and unverified builds cannot produce a site stage', t => {
   }
 });
 
-test('both website downloads require the Google Auth audience and Microsoft publisher receipts', t => {
+test('both website downloads require provider and redistribution verification receipts', t => {
   const directory = workspace(t);
   const output = join(directory, 'rejected');
   const manifest = join(directory, 'verified.json');
@@ -150,7 +152,7 @@ test('both website downloads require the Google Auth audience and Microsoft publ
     const release = fixture(directory, platform);
     const log = join(directory, release.verificationLog);
     const lines = readFileSync(log, 'utf8').split('\n');
-    for (const missing of [googleAudienceReceipt, microsoftPublisherReceipt]) {
+    for (const missing of [googleAudienceReceipt, microsoftPublisherReceipt, redistributionReceipt]) {
       writeFileSync(log, lines.filter(line => line !== missing).join('\n'));
       writeFileSync(manifest, JSON.stringify({ [platform]: release }));
       const result = run(output, manifest);

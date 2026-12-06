@@ -63,6 +63,7 @@ async function verifyCandidate(platform, candidate, manifestPath) {
   required.push(
     'Verified the approved Microsoft publisher in the application export.',
     'Verified the packaged Google OAuth audience in Supabase Auth with nonce checking enabled.',
+    'Verified the bundled upstream redistribution notices.',
   );
   if (!required.every(line => lines.includes(line))) {
     throw new Error(`${platform} needs a successful production verifier log for this exact file.`);
