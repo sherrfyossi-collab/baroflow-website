@@ -21,19 +21,19 @@ function workspace(t) {
   return directory;
 }
 
-function run(output, manifest, fetchHook) {
+function run(output, manifest, fetchHook, flags = []) {
   return spawnSync(process.execPath, [...(fetchHook ? ['--require', fetchHook] : []),
-    stage, output, ...(manifest ? [manifest] : [])], { encoding: 'utf8' });
+    stage, output, ...(manifest ? [manifest] : []), ...flags], { encoding: 'utf8' });
 }
 
-function fixture(directory, platform) {
+function fixture(directory, platform, overrides = {}) {
   const mac = platform === 'mac';
-  const version = mac ? '9.15.122' : '9.1.46';
-  const build = 47;
+  const version = overrides.version ?? (mac ? '9.15.122' : '9.1.46');
+  const build = overrides.build ?? 47;
   const file = mac ? `BaroFlow-Mail-${version}-macOS-arm64.zip` : `BaroFlow-Mail-Galaxy-${version}-b${build}.apk`;
   const tag = `${mac ? 'mail' : 'galaxy'}-v${version}`;
-  const verificationLog = `${platform}.log`;
-  const bytes = `Unpublished test bytes for ${platform}`;
+  const verificationLog = `${platform}-${version}.log`;
+  const bytes = `Unpublished test bytes for ${platform} ${version} build ${build}`;
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   writeFileSync(join(directory, file), bytes);
   const lines = mac ? [
@@ -171,6 +171,129 @@ test('the exact workflow candidate drives the URL, version and checksum on each 
   assert.match(readFileSync(join(galaxyOnly, 'index.html'), 'utf8'), /No public Mac download is available/);
   assert.match(readFileSync(join(galaxyOnly, 'mail/support/index.html'), 'utf8'),
     /Public releases for Mac and iPhone are in preparation/);
+});
+
+function stageFrom(publishedSite) {
+  return (output, manifest, verify) => stageSite(output, manifest, verify, publishedSite);
+}
+
+test('the CLI can stage from a separate Pages checkout without copying release tooling', t => {
+  const directory = workspace(t);
+  const pages = join(directory, 'pages');
+  const output = join(directory, 'next');
+  assert.equal(run(pages).status, 0);
+  assert.equal(existsSync(join(pages, 'release')), false);
+  const path = join(pages, 'index.html');
+  const edited = readFileSync(path, 'utf8').replace('</footer>', '<a href="mail/terms/">Terms of use</a></footer>');
+  writeFileSync(path, edited);
+  const result = run(output, undefined, undefined, ['--site-source', pages, '--verify-public']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(output, 'index.html'), 'utf8'), edited);
+  const nested = run(join(pages, 'nested-stage'), undefined, undefined, ['--site-source', pages]);
+  assert.notEqual(nested.status, 0);
+  assert.match(nested.stderr, /outside the website checkouts/);
+  const manifest = join(pages, 'assets', 'private-manifest.json');
+  writeFileSync(manifest, '{}');
+  const privateInput = run(join(directory, 'private-rejected'), manifest, undefined, ['--site-source', pages]);
+  assert.notEqual(privateInput.status, 0);
+  assert.match(privateInput.stderr, /outside the website checkout/);
+  assert.equal(existsSync(join(directory, 'private-rejected')), false);
+});
+
+test('publishing either download first preserves and revalidates it when the other goes live', async t => {
+  const directory = workspace(t);
+  const candidates = { mac: fixture(directory, 'mac'), galaxy: fixture(directory, 'galaxy') };
+  const manifest = join(directory, 'private-release.json');
+  for (const [first, second] of [['galaxy', 'mac'], ['mac', 'galaxy']]) {
+    const existing = candidates[first];
+    const next = candidates[second];
+    const existingSite = join(directory, first);
+    const combinedSite = join(directory, `${first}-then-${second}`);
+    const downloads = [];
+    const checkPublic = (releases, unavailable) => verifyCandidateDownloads(releases,
+      withPublishedTags([existing, next], url => {
+        downloads.push(url);
+        if (url === unavailable) return new Response(null, { status: 404 });
+        const candidate = [existing, next].find(release => release.url === url);
+        return new Response(readFileSync(join(directory, candidate.file)));
+      }));
+
+    writeFileSync(manifest, JSON.stringify({ [first]: existing }));
+    await stageSite(existingSite, manifest, checkPublic);
+    assert.deepEqual(downloads.splice(0), [existing.url]);
+    const indexPath = join(existingSite, 'index.html');
+    const termsLink = '<a href="mail/terms/">Terms of use</a>';
+    writeFileSync(indexPath, readFileSync(indexPath, 'utf8').replace('</footer>', termsLink + '</footer>'));
+    const stageNext = stageFrom(existingSite);
+
+    writeFileSync(manifest, JSON.stringify({ [second]: next }));
+    await assert.rejects(stageNext(combinedSite, manifest, releases => checkPublic(releases, existing.url)), /HTTP 404/);
+    assert.equal(existsSync(combinedSite), false);
+    assert.deepEqual(downloads.splice(0), [existing.url]);
+    await stageNext(combinedSite, manifest, checkPublic);
+    assert.deepEqual(downloads.splice(0), [existing.url, next.url]);
+
+    const homepage = readFileSync(join(combinedSite, 'index.html'), 'utf8');
+    const galaxyPage = readFileSync(join(combinedSite, 'galaxy/index.html'), 'utf8');
+    assert.ok(homepage.includes(termsLink));
+    assert.ok(homepage.includes(`href="${candidates.mac.url}"`));
+    assert.ok(galaxyPage.includes(`href="${candidates.galaxy.url}"`));
+    for (const candidate of [existing, next]) {
+      assert.equal(homepage.includes(candidate.verificationLog), false);
+      assert.equal(existsSync(join(combinedSite, candidate.verificationLog)), false);
+      assert.equal(existsSync(join(combinedSite, candidate.file)), false);
+    }
+    assert.equal(existsSync(join(combinedSite, 'private-release.json')), false);
+  }
+});
+
+test('a staged checkout accepts a restage, a Galaxy update and a verified rollback while keeping Mac', async t => {
+  const directory = workspace(t);
+  const manifest = join(directory, 'private-release.json');
+  const mac = fixture(directory, 'mac');
+  const galaxy = fixture(directory, 'galaxy');
+  const updatedGalaxy = fixture(directory, 'galaxy', { version: '9.1.47', build: 48 });
+  const downloads = [];
+  const checkPublic = releases => verifyCandidateDownloads(releases,
+    withPublishedTags([mac, galaxy, updatedGalaxy], url => {
+      downloads.push(url);
+      const candidate = [mac, galaxy, updatedGalaxy].find(release => release.url === url);
+      return new Response(readFileSync(join(directory, candidate.file)));
+    }));
+
+  const currentSite = join(directory, 'current');
+  writeFileSync(manifest, JSON.stringify({ mac, galaxy }));
+  await stageSite(currentSite, manifest, checkPublic);
+  downloads.length = 0;
+  const stageNext = stageFrom(currentSite);
+
+  const unchangedSite = join(directory, 'unchanged');
+  writeFileSync(manifest, JSON.stringify({ galaxy }));
+  await stageNext(unchangedSite, manifest, checkPublic);
+  assert.deepEqual(downloads.splice(0), [mac.url, galaxy.url]);
+  for (const file of ['index.html', 'galaxy/index.html', 'mail/support/index.html']) {
+    assert.deepEqual(readFileSync(join(unchangedSite, file)), readFileSync(join(currentSite, file)));
+  }
+  await stageNext(join(directory, 'without-manifest'), undefined, checkPublic);
+  assert.deepEqual(downloads.splice(0), [mac.url, galaxy.url]);
+
+  const updatedSite = join(directory, 'updated');
+  writeFileSync(manifest, JSON.stringify({ galaxy: updatedGalaxy }));
+  await stageNext(updatedSite, manifest, checkPublic);
+  assert.deepEqual(downloads.splice(0), [mac.url, updatedGalaxy.url]);
+  assert.ok(readFileSync(join(updatedSite, 'index.html'), 'utf8').includes(mac.url));
+  const updatePage = readFileSync(join(updatedSite, 'galaxy/index.html'), 'utf8');
+  assert.match(updatePage, /id="galaxy-published-build">48<\/span>/);
+  assert.ok(updatePage.includes(`href="${updatedGalaxy.url}"`));
+  assert.equal(updatePage.includes(galaxy.url), false);
+  assert.equal(updatePage.match(/src="..\/assets\/galaxy-update\.js"/g).length, 1);
+
+  const stageAfterUpdate = stageFrom(updatedSite);
+  const restoredSite = join(directory, 'restored');
+  writeFileSync(manifest, JSON.stringify({ galaxy }));
+  await stageAfterUpdate(restoredSite, manifest, checkPublic);
+  assert.deepEqual(downloads.splice(0), [mac.url, galaxy.url]);
+  assert.deepEqual(readFileSync(join(restoredSite, 'galaxy/index.html')), readFileSync(join(currentSite, 'galaxy/index.html')));
 });
 
 test('stale, modified and unverified builds cannot produce a site stage', t => {

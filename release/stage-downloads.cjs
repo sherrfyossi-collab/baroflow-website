@@ -1,12 +1,12 @@
 const { createHash } = require('node:crypto');
 const { createReadStream } = require('node:fs');
-const { copyFile, cp, lstat, mkdir, readFile, writeFile } = require('node:fs/promises');
+const { copyFile, cp, lstat, mkdir, readFile, realpath, writeFile } = require('node:fs/promises');
 const { basename, dirname, join, resolve, sep } = require('node:path');
+const { parseArgs } = require('node:util');
 
 const source = resolve(__dirname, '..');
 const repository = 'https://github.com/sherrfyossi-collab/baroflow-downloads';
 const sitePaths = ['.nojekyll', '.well-known', 'CNAME', 'assets', 'billing', 'galaxy', 'index.html', 'mail'];
-const releaseHold = 'Public releases for Mac, Samsung Galaxy, and iPhone are in preparation.';
 
 function versionParts(version) {
   if (typeof version !== 'string' || !/^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){2}$/.test(version)) {
@@ -20,8 +20,20 @@ function meetsFloor(version, floor) {
   return difference === undefined || difference > 0;
 }
 
-async function verifyCandidate(platform, candidate, manifestPath) {
-  const { version, build, file, url, sha256, verificationLog } = candidate ?? {};
+function withinDirectory(path, directory) {
+  return path === directory || path.startsWith(directory + sep);
+}
+
+async function privateInput(path, siteSource) {
+  const resolvedPath = await realpath(path);
+  const toolingRoot = await realpath(source);
+  if ([source, toolingRoot, siteSource].some(root =>
+    withinDirectory(path, root) || withinDirectory(resolvedPath, root))) {
+    throw new Error('Keep private release manifests, packages and verification logs outside the website checkout.');
+  }
+}
+
+function releaseIdentity(platform, { version, build, url, sha256 } = {}) {
   const mac = platform === 'mac';
   const floor = mac ? [0, 15, 122] : [0, 1, 46];
   if (!meetsFloor(versionParts(version), floor)) {
@@ -39,19 +51,30 @@ async function verifyCandidate(platform, candidate, manifestPath) {
   if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
     throw new Error(`${platform} needs the workflow's lowercase SHA-256.`);
   }
+  return { version, ...(mac ? {} : { build }), tag, name, url, sha256, notes: `${repository}/releases/tag/${tag}` };
+}
+
+async function verifyCandidate(platform, candidate, manifestPath, siteSource) {
+  const release = releaseIdentity(platform, candidate ?? {});
+  const { version, build, name, sha256 } = release;
+  const { file, verificationLog } = candidate;
+  const mac = platform === 'mac';
   if (typeof file !== 'string' || basename(file) !== name || typeof verificationLog !== 'string' || !verificationLog) {
     throw new Error(`${platform} requires the exact named distribution file and its production verification log.`);
   }
 
   const directory = dirname(manifestPath);
   const packagePath = resolve(directory, file);
+  const logPath = resolve(directory, verificationLog);
+  await privateInput(packagePath, siteSource);
+  await privateInput(logPath, siteSource);
   const stat = await lstat(packagePath);
   if (!stat.isFile() || stat.size === 0) throw new Error(`${platform} requires a regular distribution file.`);
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(packagePath)) hash.update(chunk);
   if (hash.digest('hex') !== sha256) throw new Error(`${platform} distribution file failed SHA-256 verification.`);
 
-  const lines = (await readFile(resolve(directory, verificationLog), 'utf8')).split(/\r?\n/);
+  const lines = (await readFile(logPath, 'utf8')).split(/\r?\n/);
   const required = mac ? [
     'Verified the bundled production registration against hosted enrollment and billing endpoints.',
     `Verified exact Mac delivery ZIP ${version} · SHA-256: ${sha256}`,
@@ -68,15 +91,19 @@ async function verifyCandidate(platform, candidate, manifestPath) {
   if (!required.every(line => lines.includes(line))) {
     throw new Error(`${platform} needs a successful production verifier log for this exact file.`);
   }
-  return { version, build, tag, url, sha256, size: stat.size, notes: `${repository}/releases/tag/${tag}` };
+  return { ...release, size: stat.size };
 }
 
-function replaceOnce(html, current, replacement) {
-  const start = html.indexOf(current);
-  if (start === -1 || html.indexOf(current, start + current.length) !== -1) {
-    throw new Error('A release availability template changed. Check the download placement before staging.');
+function replaceRegion(html, region, content) {
+  const startMarker = `<!-- release:${region}:start -->`;
+  const endMarker = `<!-- release:${region}:end -->`;
+  const start = html.indexOf(startMarker);
+  const end = html.indexOf(endMarker);
+  if (start === -1 || end < start + startMarker.length || html.indexOf(startMarker, start + startMarker.length) !== -1
+      || html.indexOf(endMarker, end + endMarker.length) !== -1) {
+    throw new Error(`The ${region} release region is missing or malformed.`);
   }
-  return html.replace(current, replacement);
+  return html.slice(0, start + startMarker.length) + content + html.slice(end);
 }
 
 function downloadDetails(release, instructions) {
@@ -93,38 +120,53 @@ function releaseAvailability({ mac, galaxy }) {
   return `Public releases for ${names} are in preparation.`;
 }
 
-function homepage(html, { mac, galaxy }) {
-  if (mac) {
-    html = replaceOnce(html, '<p>No public Mac download is available right now.</p>\n        </div>',
-      `<p>Version ${mac.version} for Macs with Apple silicon. Signed and notarized.</p>
+function homepage(html, releases, stateLine) {
+  const { mac, galaxy } = releases;
+  const macDetails = mac
+    ? `<p>Version ${mac.version} for Macs with Apple silicon. Signed and notarized.</p>
         </div>
         <a class="button" href="${mac.url}">Download for Mac</a>
         <div class="download-details">
           ${downloadDetails(mac, 'Sign in with Microsoft or Google to connect your inbox and calendar.')}
-        </div>`);
-  }
-  if (galaxy) {
-    html = replaceOnce(html, '<p>No public Galaxy download is available right now.</p>',
-      `<p>Version ${galaxy.version} · Build ${galaxy.build}</p>`);
-    html = replaceOnce(html, 'href="galaxy/">Galaxy release status', 'href="galaxy/">Download for Galaxy');
-  }
-  return replaceOnce(html, releaseHold, releaseAvailability({ mac, galaxy }));
+        </div>`
+    : '<p>No public Mac download is available right now.</p>\n        </div>';
+  const galaxyDetails = galaxy
+    ? `Version ${galaxy.version} · Build ${galaxy.build}`
+    : 'No public Galaxy download is available right now.';
+  const galaxyLink = galaxy ? 'Download for Galaxy' : 'Galaxy release status';
+  const state = Object.fromEntries(Object.entries(releases).map(([platform, { version, build, url, sha256, size }]) =>
+    [platform, { version, build, url, sha256, size }]));
+
+  html = html.replace(stateLine, `<!-- release-downloads: ${JSON.stringify(state)} -->`);
+  html = replaceRegion(html, 'availability', releaseAvailability(releases));
+  return replaceRegion(html, 'download-panels', `
+      <div class="download-panel">
+        <div>
+          <h3>Mac</h3>
+          ${macDetails}
+      </div>
+      <div class="download-panel">
+        <div>
+          <h3>Samsung Galaxy</h3>
+          <p>${galaxyDetails}</p>
+        </div>
+        <a class="button" href="galaxy/">${galaxyLink}</a>
+      </div>
+      `);
 }
 
 function supportPage(html, releases) {
-  html = replaceOnce(html, 'Public builds with built-in sign-in are in preparation. In those builds, choose',
-    'In a public build, choose');
-  return replaceOnce(html, `${releaseHold} The planned public release requires`,
-    `${releaseAvailability(releases)} The public builds require`);
+  html = replaceRegion(html, 'sign-in', 'In a public build, choose');
+  return replaceRegion(html, 'availability',
+    `${releaseAvailability(releases)} The public builds require an active subscription`);
 }
 
 function galaxyPage(html, release) {
-  html = replaceOnce(html, '  <title>BaroFlow Mail for Galaxy</title>',
-    '  <script defer src="../assets/galaxy-update.js"></script>\n  <title>BaroFlow Mail for Galaxy</title>');
-  return replaceOnce(html, `<h2 id="galaxy-release-heading">Public release in preparation</h2>
-          <p id="galaxy-update-status" role="status">No public Galaxy update is available right now.</p>
-        </div>`,
-  `<h2 id="galaxy-release-heading">Galaxy release</h2>
+  html = replaceRegion(html, 'update-script', '\n  <script defer src="../assets/galaxy-update.js"></script>\n  ');
+  return replaceRegion(html, 'download-panel', `
+      <div class="download-panel">
+        <div>
+          <h2 id="galaxy-release-heading">Galaxy release</h2>
           <p>Version ${release.version} · Build <span id="galaxy-published-build">${release.build}</span></p>
           <p id="galaxy-update-status" role="status" hidden></p>
           <noscript><p>Enable JavaScript to check Galaxy download availability.</p></noscript>
@@ -134,51 +176,77 @@ function galaxyPage(html, release) {
         </div>
         <div class="download-details" id="galaxy-download-details" hidden>
           ${downloadDetails(release, 'Open the APK on your Galaxy and choose Install or Update. Sign in with Microsoft or Google to connect your inbox and calendar.')}
-        </div>`);
+        </div>
+      </div>
+      `);
 }
 
-async function readReleaseCandidates(manifest) {
+function releaseEntries(entries, description) {
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)
+      || Object.keys(entries).some(platform => !['mac', 'galaxy'].includes(platform))) {
+    throw new Error(`${description} may contain only mac and galaxy entries.`);
+  }
+  return Object.entries(entries);
+}
+
+function readPublishedReleases(html) {
+  const markers = [...html.matchAll(/<!-- release-downloads: ([^\r\n]+) -->/g)];
+  if (markers.length !== 1) throw new Error('The homepage needs exactly one download state marker.');
+  const [[stateLine, data]] = markers;
+  const entries = releaseEntries(JSON.parse(data), 'The published download state');
+  const releases = Object.fromEntries(entries.map(([platform, entry]) => {
+    const release = releaseIdentity(platform, entry ?? {});
+    if (!Number.isSafeInteger(entry.size) || entry.size <= 0) {
+      throw new Error(`${platform} needs a valid published download size.`);
+    }
+    return [platform, { ...release, size: entry.size }];
+  }));
+  return { stateLine, releases };
+}
+
+async function readReleaseCandidates(manifest, siteSource = source) {
   const releases = {};
   if (manifest) {
     const manifestPath = resolve(manifest);
-    const entries = JSON.parse(await readFile(manifestPath, 'utf8'));
-    if (!entries || typeof entries !== 'object' || Array.isArray(entries)
-        || Object.keys(entries).some(platform => !['mac', 'galaxy'].includes(platform))) {
-      throw new Error('The release manifest may contain only mac and galaxy entries.');
-    }
-    for (const [platform, candidate] of Object.entries(entries)) {
-      releases[platform] = await verifyCandidate(platform, candidate, manifestPath);
+    await privateInput(manifestPath, siteSource);
+    const entries = releaseEntries(JSON.parse(await readFile(manifestPath, 'utf8')), 'The release manifest');
+    for (const [platform, candidate] of entries) {
+      releases[platform] = await verifyCandidate(platform, candidate, manifestPath, siteSource);
     }
   }
   return releases;
 }
 
-async function stage(target, manifest, checkPublicDownloads) {
-  if (target === source || target.startsWith(source + sep)) {
-    throw new Error('Choose a new staging directory outside this website checkout.');
+async function stage(target, manifest, checkPublicDownloads, siteSource = source) {
+  const siteRoot = await realpath(siteSource);
+  const output = join(await realpath(dirname(resolve(target))), basename(resolve(target)));
+  if ([source, await realpath(source), siteRoot].some(root => withinDirectory(output, root))) {
+    throw new Error('Choose a new staging directory outside the website checkouts.');
   }
-  const releases = await readReleaseCandidates(manifest);
+  const homeTemplate = await readFile(join(siteRoot, 'index.html'), 'utf8');
+  const { stateLine, releases: published } = readPublishedReleases(homeTemplate);
+  const releases = { ...published, ...await readReleaseCandidates(manifest, siteRoot) };
   const hasDownloads = Boolean(releases.mac || releases.galaxy);
-  if (manifest) {
+  if (manifest || hasDownloads) {
     const verify = checkPublicDownloads ?? require('./verify-public-downloads.cjs').verifyCandidateDownloads;
     await verify(releases);
   }
 
-  const home = hasDownloads && homepage(await readFile(join(source, 'index.html'), 'utf8'), releases);
-  const support = hasDownloads && supportPage(await readFile(join(source, 'mail/support/index.html'), 'utf8'), releases);
+  const home = hasDownloads && homepage(homeTemplate, releases, stateLine);
+  const support = hasDownloads && supportPage(await readFile(join(siteRoot, 'mail/support/index.html'), 'utf8'), releases);
   const galaxy = releases.galaxy && galaxyPage(
-    await readFile(join(source, 'galaxy/index.html'), 'utf8'), releases.galaxy);
+    await readFile(join(siteRoot, 'galaxy/index.html'), 'utf8'), releases.galaxy);
 
   // Validate all candidates before creating anything. Only public site files enter the stage.
-  await mkdir(target, { mode: 0o700 });
-  for (const path of sitePaths) await cp(join(source, path), join(target, path), { recursive: true });
+  await mkdir(output, { mode: 0o700 });
+  for (const path of sitePaths) await cp(join(siteRoot, path), join(output, path), { recursive: true });
   if (hasDownloads) {
-    await writeFile(join(target, 'index.html'), home);
-    await writeFile(join(target, 'mail/support/index.html'), support);
+    await writeFile(join(output, 'index.html'), home);
+    await writeFile(join(output, 'mail/support/index.html'), support);
   }
   if (galaxy) {
-    await writeFile(join(target, 'galaxy/index.html'), galaxy);
-    await copyFile(join(__dirname, 'galaxy-update.js'), join(target, 'assets/galaxy-update.js'));
+    await writeFile(join(output, 'galaxy/index.html'), galaxy);
+    await copyFile(join(__dirname, 'galaxy-update.js'), join(output, 'assets/galaxy-update.js'));
   }
   console.log(`Staged a local website. Mac: ${releases.mac?.version ?? 'hold'}. Galaxy: ${releases.galaxy?.version ?? 'hold'}.`);
 }
@@ -186,14 +254,18 @@ async function stage(target, manifest, checkPublicDownloads) {
 module.exports = { readReleaseCandidates, stage };
 
 if (require.main === module) {
-  const [directory, manifest, flag, ...extra] = process.argv.slice(2);
-  if (!directory || manifest?.startsWith('--') || (flag && flag !== '--verify-public') || extra.length) {
-    console.error('Usage: node release/stage-downloads.cjs <new-output-directory> [verified-release.json [--verify-public]]');
+  (async () => {
+    const { positionals, values } = parseArgs({ allowPositionals: true, options: {
+      'site-source': { type: 'string' },
+      'verify-public': { type: 'boolean' },
+    } });
+    const [directory, manifest, ...extra] = positionals;
+    if (!directory || extra.length) {
+      throw new Error('Usage: node release/stage-downloads.cjs <new-output-directory> [verified-release.json] [--site-source <pages-checkout>] [--verify-public]');
+    }
+    await stage(directory, manifest, undefined, values['site-source']);
+  })().catch(error => {
+    console.error(error.message);
     process.exitCode = 1;
-  } else {
-    stage(resolve(directory), manifest).catch(error => {
-      console.error(error.message);
-      process.exitCode = 1;
-    });
-  }
+  });
 }
