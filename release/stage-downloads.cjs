@@ -159,7 +159,10 @@ async function stage(target, manifest, checkPublicDownloads) {
   }
   const releases = await readReleaseCandidates(manifest);
   const hasDownloads = Boolean(releases.mac || releases.galaxy);
-  if (checkPublicDownloads) await checkPublicDownloads(releases);
+  if (manifest) {
+    const verify = checkPublicDownloads ?? require('./verify-public-downloads.cjs').verifyCandidateDownloads;
+    await verify(releases);
+  }
 
   const home = hasDownloads && homepage(await readFile(join(source, 'index.html'), 'utf8'), releases);
   const support = hasDownloads && supportPage(await readFile(join(source, 'mail/support/index.html'), 'utf8'), releases);
@@ -188,8 +191,7 @@ if (require.main === module) {
     console.error('Usage: node release/stage-downloads.cjs <new-output-directory> [verified-release.json [--verify-public]]');
     process.exitCode = 1;
   } else {
-    const verify = flag && require('./verify-public-downloads.cjs').verifyCandidateDownloads;
-    stage(resolve(directory), manifest, verify).catch(error => {
+    stage(resolve(directory), manifest).catch(error => {
       console.error(error.message);
       process.exitCode = 1;
     });

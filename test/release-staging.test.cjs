@@ -21,8 +21,9 @@ function workspace(t) {
   return directory;
 }
 
-function run(output, manifest) {
-  return spawnSync(process.execPath, [stage, output, ...(manifest ? [manifest] : [])], { encoding: 'utf8' });
+function run(output, manifest, fetchHook) {
+  return spawnSync(process.execPath, [...(fetchHook ? ['--require', fetchHook] : []),
+    stage, output, ...(manifest ? [manifest] : [])], { encoding: 'utf8' });
 }
 
 function fixture(directory, platform) {
@@ -68,15 +69,46 @@ test('the default stage preserves both holds, privacy and support byte for byte'
   assert.notEqual(run(output).status, 0, 'an existing stage must never be overwritten');
 });
 
-test('the exact workflow candidate drives the URL, version and checksum on each staged page', t => {
+test('manifest staging requires anonymous readback even without an explicit flag', t => {
+  const directory = workspace(t);
+  const manifest = join(directory, 'release.json');
+  const output = join(directory, 'unavailable');
+  const fetchHook = join(directory, 'fetch-hook.cjs');
+  const galaxy = fixture(directory, 'galaxy');
+  writeFileSync(manifest, JSON.stringify({ galaxy }));
+  writeFileSync(fetchHook, 'global.fetch = async () => new Response(null, { status: 404 });\n');
+  const result = run(output, manifest, fetchHook);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /HTTP 404/);
+  assert.equal(existsSync(output), false);
+
+  const hold = join(directory, 'hold');
+  assert.equal(run(hold, undefined, fetchHook).status, 0);
+  assertPreserved(hold, ['index.html', 'galaxy/index.html', ...privacyAndSupport]);
+
+  writeFileSync(fetchHook, `global.fetch = async (url, options) => {
+    if (url !== ${JSON.stringify(galaxy.url)} || options.credentials !== 'omit') throw Error('Unexpected request');
+    return new Response(require('node:fs').readFileSync(${JSON.stringify(join(directory, galaxy.file))}));
+  };`);
+  const verified = join(directory, 'verified');
+  const complete = run(verified, manifest, fetchHook);
+  assert.equal(complete.status, 0, complete.stderr);
+  assert.ok(readFileSync(join(verified, 'galaxy/index.html'), 'utf8').includes(`href="${galaxy.url}"`));
+});
+
+test('the exact workflow candidate drives the URL, version and checksum on each staged page', async t => {
   const directory = workspace(t);
   const output = join(directory, 'candidate');
   const manifest = join(directory, 'verified.json');
   const mac = fixture(directory, 'mac');
   const galaxy = fixture(directory, 'galaxy');
+  const checkPublic = releases => verifyCandidateDownloads(releases, async url => {
+    const candidate = [mac, galaxy].find(release => release.url === url);
+    assert.ok(candidate);
+    return new Response(readFileSync(join(directory, candidate.file)));
+  });
   writeFileSync(manifest, JSON.stringify({ mac, galaxy }));
-  const result = run(output, manifest);
-  assert.equal(result.status, 0, result.stderr);
+  await stageSite(output, manifest, checkPublic);
   assertPreserved(output, ['mail/privacy/index.html']);
   for (const path of ['index.html', 'mail/support/index.html']) {
     const html = readFileSync(join(output, path), 'utf8');
@@ -100,7 +132,7 @@ test('the exact workflow candidate drives the URL, version and checksum on each 
 
   writeFileSync(manifest, JSON.stringify({ mac }));
   const macOnly = join(directory, 'mac-only');
-  assert.equal(run(macOnly, manifest).status, 0);
+  await stageSite(macOnly, manifest, checkPublic);
   assertPreserved(macOnly, ['galaxy/index.html', 'mail/privacy/index.html']);
   assert.match(readFileSync(join(macOnly, 'index.html'), 'utf8'), /No public Galaxy download is available/);
   assert.match(readFileSync(join(macOnly, 'mail/support/index.html'), 'utf8'),
@@ -108,7 +140,7 @@ test('the exact workflow candidate drives the URL, version and checksum on each 
 
   writeFileSync(manifest, JSON.stringify({ galaxy }));
   const galaxyOnly = join(directory, 'galaxy-only');
-  assert.equal(run(galaxyOnly, manifest).status, 0);
+  await stageSite(galaxyOnly, manifest, checkPublic);
   assert.match(readFileSync(join(galaxyOnly, 'index.html'), 'utf8'), /No public Mac download is available/);
   assert.match(readFileSync(join(galaxyOnly, 'mail/support/index.html'), 'utf8'),
     /Public releases for Mac and iPhone are in preparation/);
